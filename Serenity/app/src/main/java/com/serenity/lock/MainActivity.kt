@@ -550,246 +550,206 @@ class MainActivity : Activity() {
         // Nothing is edited while a block or an emergency release is running.
         val cfgLocked = Prefs.configLocked(this)
 
-        settingsList.addView(tabs())
         val ok = list.allOk && Hardening.weakSpots(this).isEmpty()
-        if (!ok && settingsPage != 2) {
-            settingsList.addView(
-                row(getString(R.string.section_checklist), getString(R.string.action_now), true, danger) { showPage(2) }
-            )
-        }
-
-        if (settingsPage == 0) {
-            settingsList.addView(section(getString(R.string.section_schedule)))
-            settingsList.addView(
-                row(getString(R.string.row_start), Schedule.format(Prefs.start(this)), !cfgLocked && !Prefs.weeklyOn(this)) {
-                    pickTime(true)
-                }
-            )
-            settingsList.addView(
-                row(getString(R.string.row_end), Schedule.format(Prefs.end(this)), !cfgLocked && !Prefs.weeklyOn(this)) {
-                    pickTime(false)
-                }
-            )
-            addNightRow(armed)
-
-            settingsList.addView(section(getString(R.string.section_blocks)))
-            for (b in Prefs.extraBlocks(this)) {
-                settingsList.addView(
-                    row(
-                        b.name,
-                        if (b.enabled) "${Schedule.format(b.start)}\u2013${Schedule.format(b.end)}"
-                        else getString(R.string.state_off),
-                        !cfgLocked,
-                        if (b.enabled) accent else grey
-                    ) { editBlock(b) }
-                )
-            }
-            settingsList.addView(
-                row(getString(R.string.row_add_block), getString(R.string.action_now), !cfgLocked) { editBlock(null) }
-            )
-            settingsList.addView(hintText(getString(R.string.blocks_hint)))
-
-            settingsList.addView(
-                row(
-                    getString(R.string.row_weekly),
-                    getString(if (Prefs.weeklyOn(this)) R.string.state_on else R.string.state_off),
-                    !cfgLocked,
-                    if (Prefs.weeklyOn(this)) accent else grey
-                ) { weeklyDialog() }
-            )
-        }
-
-        if (settingsPage == 1) {
-            settingsList.addView(section(getString(R.string.section_rules)))
-            settingsList.addView(
-                row(
-                    getString(R.string.row_always),
-                    getString(R.string.count_apps, Prefs.ruleOn(this).size),
-                    true // open during a block too: apps can be added to the blocked list
-                ) { pickRules() }
-            )
-            settingsList.addView(hintText(getString(R.string.rules_legend)))
-
-            settingsList.addView(section(getString(R.string.section_groups)))
-            settingsList.addView(
-                row(
-                    getString(R.string.row_groups),
-                    getString(R.string.count_groups, Prefs.groups(this).size),
-                    !cfgLocked
-                ) { pickGroups() }
-            )
-
-        }
-
-        if (settingsPage == 2) {
-            if (!ok) {
-                settingsList.addView(section(getString(R.string.section_checklist)))
-                settingsList.addView(checklistRows(list))
-                addHardening()
-            }
-            settingsList.addView(section(getString(R.string.section_protection)))
-            settingsList.addView(
-                row(
-                    getString(R.string.row_armed),
-                    when {
-                        strict || (armed && Prefs.nightLockOn(this)) -> getString(R.string.state_locked)
-                        armed -> getString(R.string.state_on)
-                        else -> getString(R.string.sub_off)
-                    },
-                    !blocking || !armed || strict,
-                    when {
-                        strict || (armed && Prefs.nightLockOn(this)) -> amber
-                        armed -> accent
-                        else -> danger
-                    }
-                ) { toggleArm() }
-            )
-            settingsList.addView(hintText(getString(R.string.armed_hint)))
-            settingsList.addView(
-                row(
-                    getString(R.string.row_zone),
-                    if (strict) getString(R.string.zone_left, Schedule.formatDuration(Prefs.strictRemaining(this)))
-                    else getString(R.string.action_now),
-                    armed && !strict,
-                    if (strict) accent else grey
-                ) { zoneDialog() }
-            )
-            settingsList.addView(
-                row(
-                    getString(R.string.row_free),
-                    if (Prefs.freeBlocker(this)) getString(R.string.state_on) else getString(R.string.state_off),
-                    // Enabled while it is on, too - that is how it is switched off.
-                    armed || Prefs.freeBlocker(this),
-                    if (Prefs.freeBlocker(this)) accent else grey
-                ) { freeBlockerDialog() }
-            )
-            settingsList.addView(hintText(getString(R.string.free_hint)))
-
-            // ---- optional features
-            settingsList.addView(section(getString(R.string.section_options)))
-            val relCfg = Prefs.releaseConfig(this)
-            settingsList.addView(
-                row(
-                    getString(R.string.row_release),
-                    when {
-                        Prefs.releaseActive(this) ->
-                            getString(R.string.release_left_short, Schedule.formatDuration(Prefs.releaseRemaining(this)))
-                        relCfg.enabled -> getString(R.string.release_uses_left, Prefs.releaseUsesLeft(this))
-                        else -> getString(R.string.state_off)
-                    },
-                    relCfg.enabled,
-                    if (relCfg.enabled) amber else grey
-                ) { releaseDialog() }
-            )
-            settingsList.addView(
-                row(
-                    getString(R.string.row_release_cfg),
-                    getString(if (relCfg.enabled) R.string.state_on else R.string.state_off),
-                    !cfgLocked,
-                    if (relCfg.enabled) amber else grey
-                ) { releaseSettingsDialog() }
-            )
-            settingsList.addView(
-                row(
-                    getString(R.string.row_disarm_delay),
-                    disarmLabel(Prefs.disarmDelayIdx(this)),
-                    !cfgLocked,
-                    amber
-                ) { disarmDelayDialog() }
-            )
-            settingsList.addView(hintText(getString(R.string.options_hint)))
-
-            settingsList.addView(section(getString(R.string.section_statistics)))
-            settingsList.addView(
-                row(getString(R.string.row_history), getString(R.string.action_now), true) {
-                    goHistory()
-                }
-            )
-
-            // Everything that is rarely used is folded away.
+        if (ok) {
             settingsList.addView(
                 collapseHeader(
-                    getString(R.string.section_extra),
-                    getString(R.string.extra_subtitle),
-                    extraExpanded
+                    getString(R.string.section_checklist),
+                    getString(R.string.checklist_all_ok),
+                    checklistExpanded
                 ) {
-                    extraExpanded = !extraExpanded
-                    Prefs.setExtraExpanded(this, extraExpanded)
+                    checklistExpanded = !checklistExpanded
                     refresh()
                 }
             )
-            if (extraExpanded) {
-                settingsList.addView(
-                    row(getString(R.string.row_test), getString(R.string.action_now), true) { selfTest() }
-                )
-                settingsList.addView(
-                    row(getString(R.string.row_export), getString(R.string.action_now), true) { exportConfig() }
-                )
-                settingsList.addView(
-                    row(
-                        getString(R.string.row_import),
-                        getString(R.string.action_now),
-                        !cfgLocked && !Prefs.nightLockOn(this)
-                    ) { importConfig() }
-                )
-                settingsList.addView(
-                    row(
-                        getString(R.string.row_exit),
-                        when {
-                            strict -> getString(R.string.exit_strict)
-                            blocking -> getString(R.string.exit_locked)
-                            Prefs.nightLockOn(this) -> getString(R.string.state_locked)
-                            else -> getString(R.string.action_now)
-                        },
-                        !cfgLocked && !strict && !Prefs.nightLockOn(this)
-                    ) { exitFlow() }
-                )
+        } else {
+            settingsList.addView(section(getString(R.string.section_checklist)))
+        }
+        if (!ok || checklistExpanded) {
+            settingsList.addView(checklistRows(list))
+            addHardening()
+        }
+        settingsList.addView(dayDial())
+        settingsList.addView(section(getString(R.string.section_schedule)))
+        settingsList.addView(
+            row(getString(R.string.row_start), Schedule.format(Prefs.start(this)), !cfgLocked && !Prefs.weeklyOn(this)) {
+                pickTime(true)
             }
+        )
+        settingsList.addView(
+            row(getString(R.string.row_end), Schedule.format(Prefs.end(this)), !cfgLocked && !Prefs.weeklyOn(this)) {
+                pickTime(false)
+            }
+        )
+        addNightRow(armed)
 
-            if (ok) {
-                settingsList.addView(
-                    collapseHeader(
-                        getString(R.string.section_checklist),
-                        getString(R.string.checklist_all_ok),
-                        checklistExpanded
-                    ) {
-                        checklistExpanded = !checklistExpanded
-                        refresh()
-                    }
-                )
-                if (checklistExpanded) {
-                    settingsList.addView(checklistRows(list))
-                    addHardening()
+        settingsList.addView(section(getString(R.string.section_blocks)))
+        for (b in Prefs.extraBlocks(this)) {
+            settingsList.addView(
+                row(
+                    b.name,
+                    if (b.enabled) "${Schedule.format(b.start)}\u2013${Schedule.format(b.end)}"
+                    else getString(R.string.state_off),
+                    !cfgLocked,
+                    if (b.enabled) accent else grey
+                ) { editBlock(b) }
+            )
+        }
+        settingsList.addView(
+            row(getString(R.string.row_add_block), getString(R.string.action_now), !cfgLocked) { editBlock(null) }
+        )
+        settingsList.addView(hintText(getString(R.string.blocks_hint)))
+
+        if (Prefs.weeklyOn(this)) {
+        settingsList.addView(
+            row(
+                getString(R.string.row_weekly),
+                getString(if (Prefs.weeklyOn(this)) R.string.state_on else R.string.state_off),
+                !cfgLocked,
+                if (Prefs.weeklyOn(this)) accent else grey
+            ) { weeklyDialog() }
+        )
+        }
+        settingsList.addView(section(getString(R.string.section_rules)))
+        settingsList.addView(
+            row(
+                getString(R.string.row_always),
+                getString(R.string.count_apps, Prefs.ruleOn(this).size),
+                true // open during a block too: apps can be added to the blocked list
+            ) { pickRules() }
+        )
+        settingsList.addView(hintText(getString(R.string.rules_legend)))
+
+        settingsList.addView(section(getString(R.string.section_protection)))
+        settingsList.addView(
+            row(
+                getString(R.string.row_armed),
+                when {
+                    strict || (armed && Prefs.nightLockOn(this)) -> getString(R.string.state_locked)
+                    armed -> getString(R.string.state_on)
+                    else -> getString(R.string.sub_off)
+                },
+                !blocking || !armed || strict,
+                when {
+                    strict || (armed && Prefs.nightLockOn(this)) -> amber
+                    armed -> accent
+                    else -> danger
                 }
+            ) { toggleArm() }
+        )
+        settingsList.addView(hintText(getString(R.string.armed_hint)))
+        settingsList.addView(
+            row(
+                getString(R.string.row_zone),
+                if (strict) getString(R.string.zone_left, Schedule.formatDuration(Prefs.strictRemaining(this)))
+                else getString(R.string.action_now),
+                armed && !strict,
+                if (strict) accent else grey
+            ) { zoneDialog() }
+        )
+        settingsList.addView(
+            row(
+                getString(R.string.row_free),
+                if (Prefs.freeBlocker(this)) getString(R.string.state_on) else getString(R.string.state_off),
+                // Enabled while it is on, too - that is how it is switched off.
+                armed || Prefs.freeBlocker(this),
+                if (Prefs.freeBlocker(this)) accent else grey
+            ) { freeBlockerDialog() }
+        )
+        settingsList.addView(hintText(getString(R.string.free_hint)))
+
+        // ---- optional features
+        settingsList.addView(section(getString(R.string.section_options)))
+        val relCfg = Prefs.releaseConfig(this)
+        settingsList.addView(
+            row(
+                getString(R.string.row_release),
+                when {
+                    Prefs.releaseActive(this) ->
+                        getString(R.string.release_left_short, Schedule.formatDuration(Prefs.releaseRemaining(this)))
+                    relCfg.enabled -> getString(R.string.release_uses_left, Prefs.releaseUsesLeft(this))
+                    else -> getString(R.string.state_off)
+                },
+                relCfg.enabled,
+                if (relCfg.enabled) amber else grey
+            ) { releaseDialog() }
+        )
+        settingsList.addView(
+            row(
+                getString(R.string.row_release_cfg),
+                getString(if (relCfg.enabled) R.string.state_on else R.string.state_off),
+                !cfgLocked,
+                if (relCfg.enabled) amber else grey
+            ) { releaseSettingsDialog() }
+        )
+        settingsList.addView(
+            row(
+                getString(R.string.row_disarm_delay),
+                disarmLabel(Prefs.disarmDelayIdx(this)),
+                !cfgLocked,
+                amber
+            ) { disarmDelayDialog() }
+        )
+        settingsList.addView(hintText(getString(R.string.options_hint)))
+
+        settingsList.addView(section(getString(R.string.section_statistics)))
+        settingsList.addView(
+            row(getString(R.string.row_history), getString(R.string.action_now), true) {
+                goHistory()
             }
+        )
+
+        // Everything that is rarely used is folded away.
+        settingsList.addView(
+            collapseHeader(
+                getString(R.string.section_extra),
+                getString(R.string.extra_subtitle),
+                extraExpanded
+            ) {
+                extraExpanded = !extraExpanded
+                Prefs.setExtraExpanded(this, extraExpanded)
+                refresh()
+            }
+        )
+        if (extraExpanded) {
+            settingsList.addView(
+                row(getString(R.string.row_test), getString(R.string.action_now), true) { selfTest() }
+            )
+            settingsList.addView(
+                row(getString(R.string.row_export), getString(R.string.action_now), true) { exportConfig() }
+            )
+            settingsList.addView(
+                row(
+                    getString(R.string.row_import),
+                    getString(R.string.action_now),
+                    !cfgLocked && !Prefs.nightLockOn(this)
+                ) { importConfig() }
+            )
+            settingsList.addView(
+                row(
+                    getString(R.string.row_exit),
+                    when {
+                        strict -> getString(R.string.exit_strict)
+                        blocking -> getString(R.string.exit_locked)
+                        Prefs.nightLockOn(this) -> getString(R.string.state_locked)
+                        else -> getString(R.string.action_now)
+                    },
+                    !cfgLocked && !strict && !Prefs.nightLockOn(this)
+                ) { exitFlow() }
+            )
         }
     }
 
-    private var settingsPage = 0
-
-    private fun showPage(i: Int) {
-        settingsPage = i
-        refresh()
-        (settingsList.parent as? android.widget.ScrollView)?.scrollTo(0, 0)
-    }
-
-    /** Schedule, Apps, Protection. */
-    private fun tabs(): View {
-        val bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        val names = listOf(R.string.section_schedule, R.string.tab_apps, R.string.section_protection)
-        names.forEachIndexed { i, name ->
-            val t = TextView(this)
-            t.text = getString(name)
-            t.textSize = 15f
-            t.gravity = Gravity.CENTER
-            t.setPadding(0, 32, 0, 32)
-            t.setTextColor(if (i == settingsPage) accent else grey)
-            t.typeface = Typeface.DEFAULT_BOLD
-            t.setOnClickListener { showPage(i) }
-            bar.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    private fun dayDial(): View {
+        val week = TrustedClock.localWeekMinute(this)
+        val day = week / Schedule.MINUTES_PER_DAY
+        val main = if (Prefs.weeklyOn(this)) Prefs.weeklyPlan(this)
+        else Weekly.uniform(Prefs.start(this), Prefs.end(this))
+        val plans = listOf(main) + Prefs.extraBlocks(this).map { it.plan() }
+        val blocked = BooleanArray(Schedule.MINUTES_PER_DAY) { m ->
+            plans.any { Weekly.blocked(it, day, m) }
         }
-        return bar
+        return DayDial(this, blocked, week % Schedule.MINUTES_PER_DAY, accent)
     }
 
     private fun addHardening() {

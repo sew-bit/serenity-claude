@@ -9,7 +9,7 @@ screen, and anything you try to open from somewhere else is closed
 immediately.
 
 * Package: `com.serenity.lock`
-* Version: 2.4.1 (versionCode 12)
+* Version: 2.3.0 (versionCode 9)
 * Needs: Android 8.0 (API 26) or newer
 * No network access, no analytics
 
@@ -210,49 +210,11 @@ The app has no network permission at all.
 
 ## Install
 
-1. Get the APK. The GitHub Actions run uploads two artifacts; download
-   **`serenity-apk`** (not `serenity-source`) and extract **`app-debug.apk`**
-   from the ZIP. The ZIP itself cannot be installed — installing it gives
-   "App not installed" / "There was a problem parsing the package".
-2. **Android 13+ (the usual "App not installed" cause):** the exact app
-   that opens the APK (your file manager, or Chrome if you downloaded it
-   there) must have *Install unknown apps* allowed. Go to *Settings → Apps →
-   [that app] → Install unknown apps → Allow*. If you use a third-party file
-   manager (ZArchiver, ES, etc.), either grant it this permission or open the
-   APK with the built-in "Files" app instead.
+1. Unzip the archive and take **`Serenity-2.3.0-debug.apk`** out of it (the
+   ZIP itself cannot be installed).
+2. Allow your file manager to install apps: *Settings → Apps → Special app
+   access → Install unknown apps → your file manager → Allow*.
 3. Open the APK and confirm the installation.
-
-If it still says "App not installed", install over USB instead — this skips
-the file-manager permission and Play Protect entirely:
-
-```
-cd Serenity
-./install-apk.sh
-```
-
-(Requires USB debugging: Settings → About phone → tap "Build number" 7× →
-Developer options → USB debugging ON, then connect the cable.)
-
-### "App not installed" on a fresh install
-
-Check, in this order:
-
-* **The file is really an APK.** It must end in `.apk` and be a ZIP that
-  contains `AndroidManifest.xml`. If it came from the artifact ZIP, extract it
-  first. A `.zip`, the source artifact, or a corrupted download all fail with
-  a generic "App not installed".
-* **The phone is Android 8.0 (API 26) or newer.** Serenity's minimum is 26;
-  on older Android the install fails.
-* **Re-download the artifact.** A truncated download fails the same way.
-* **Re-try with the file manager**, not another app, after enabling *Install
-    unknown apps* for it.
-* **You previously installed a Serenity build signed with a different key.**
-  Older debug builds from GitHub Actions used a fresh random signing key per
-  run, so installing a newer build over an older one failed with "App not
-  installed". The build now auto-generates a committed keystore
-  (`Serenity/serenity-release.jks`) so every build shares one signature.
-  Still, **uninstall any existing Serenity once** (Settings → Apps →
-  Serenity → Uninstall), then install the new APK.
 
 ### "App blocked to protect your device" (Google Play Protect)
 
