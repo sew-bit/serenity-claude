@@ -13,10 +13,33 @@
 set -e
 
 APK_DIR=$(dirname "$0")
-APK="$APK_DIR/Serenity-2.3.0-debug.apk"
 
-if [ ! -f "$APK" ]; then
-    echo "APK not found: $APK"
+# Find the debug APK. It may sit next to this script or in the Gradle output.
+APK=""
+for candidate in \
+    "$APK_DIR/app-debug.apk" \
+    "$APK_DIR/Serenity-2.4.1-debug.apk" \
+    "$APK_DIR/app/build/outputs/apk/debug/app-debug.apk"
+do
+    if [ -f "$candidate" ]; then
+        APK="$candidate"
+        break
+    fi
+done
+
+if [ -z "$APK" ]; then
+    echo "APK not found."
+    echo "Build it first (./gradlew assembleDebug) or download the"
+    echo "'serenity-apk' artifact from GitHub Actions and extract"
+    echo "app-debug.apk from the ZIP. The ZIP itself cannot be installed."
+    exit 1
+fi
+
+# Sanity check: a real APK is a ZIP that contains AndroidManifest.xml.
+if ! unzip -l "$APK" 2>/dev/null | grep -q "AndroidManifest.xml"; then
+    echo "ERROR: $APK does not look like an APK (missing AndroidManifest.xml)."
+    echo "If you downloaded it from GitHub Actions, the artifact is a ZIP -"
+    echo "extract app-debug.apk from it first."
     exit 1
 fi
 
@@ -26,6 +49,7 @@ if ! command -v adb >/dev/null 2>&1; then
     exit 1
 fi
 
+echo "Installing $APK"
 echo "Waiting for the phone..."
 adb wait-for-device
 
