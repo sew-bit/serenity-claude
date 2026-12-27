@@ -214,9 +214,24 @@ The app has no network permission at all.
    **`serenity-apk`** (not `serenity-source`) and extract **`app-debug.apk`**
    from the ZIP. The ZIP itself cannot be installed — installing it gives
    "App not installed" / "There was a problem parsing the package".
-2. Allow your file manager to install apps: *Settings → Apps → Special app
-   access → Install unknown apps → your file manager → Allow*.
+2. **Android 13+ (the usual "App not installed" cause):** the exact app
+   that opens the APK (your file manager, or Chrome if you downloaded it
+   there) must have *Install unknown apps* allowed. Go to *Settings → Apps →
+   [that app] → Install unknown apps → Allow*. If you use a third-party file
+   manager (ZArchiver, ES, etc.), either grant it this permission or open the
+   APK with the built-in "Files" app instead.
 3. Open the APK and confirm the installation.
+
+If it still says "App not installed", install over USB instead — this skips
+the file-manager permission and Play Protect entirely:
+
+```
+cd Serenity
+./install-apk.sh
+```
+
+(Requires USB debugging: Settings → About phone → tap "Build number" 7× →
+Developer options → USB debugging ON, then connect the cable.)
 
 ### "App not installed" on a fresh install
 
