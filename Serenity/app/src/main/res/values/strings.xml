@@ -320,7 +320,7 @@
     <!-- 2.5.0: extra blocks -->
     <string name="section_blocks">More blocks</string>
     <string name="row_add_block">+ Add block</string>
-    <string name="blocks_hint">Each block has its own days, times and apps. Overlapping blocks add up: an app has to be on in all of them.</string>
+    <string name="blocks_hint">Each block has its own days, times and apps. Blocks cannot overlap.</string>
     <string name="block_new_title">New block</string>
     <string name="block_edit_title">Edit block</string>
     <string name="block_name_hint">Name of the block</string>
@@ -336,4 +336,6 @@
     <string name="block_no_room">Refused: with the extra blocks, every day must keep at least one free hour.</string>
     <string name="block_delete_text">Delete the block \"%1$s\"?</string>
     <string name="tab_apps">Apps</string>
+    <string name="blocks_title">Blocks</string>
+    <string name="block_overlap">This time overlaps another block.</string>
 </resources>

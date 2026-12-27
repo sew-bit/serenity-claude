@@ -82,7 +82,11 @@ object Prefs {
      * locked (a block or a release is running) and, while the blocker is armed,
      * when the new window would block less than the old one.
      */
+    fun nightOverlaps(c: Context, s: Int, e: Int): Boolean = !weeklyOn(c) &&
+        Overlap.clash(Weekly.uniform(s, e), Weekly.uniform(start(c), end(c)), extraBlocks(c).map { it.plan() })
+
     fun trySetWindow(c: Context, s: Int, e: Int): Boolean {
+        if (nightOverlaps(c, s, e)) return false
         if (configLocked(c)) return false
         if (armed(c) && !weeklyOn(c) && !Schedule.covers(start(c), end(c), s, e)) return false
         if (!weeklyOn(c) && !leavesRoom(c, Weekly.uniform(s, e))) return false
@@ -444,7 +448,12 @@ object Prefs {
     fun extraBlocks(c: Context): List<ExtraBlock> {
         val raw = sp(c).getString(KEY_EXTRA, "") ?: ""
         if (raw != extraRaw) {
-            extraCache = decodeBlocks(raw)
+            extraCache = decodeBlocks(raw)?.also {
+                if (raw.isNotEmpty()) sp(c).edit().putString("extraBak", raw).apply()
+            } ?: decodeBlocks(sp(c).getString("extraBak", "") ?: "")?.takeIf { it.isNotEmpty() }
+                ?: listOf(0 to 720, 720 to 0).mapIndexed { i, w ->
+                    ExtraBlock(-1L - i, "Damaged data", true, ExtraBlock.ALL_DAYS, w.first, w.second, emptySet())
+                }
             extraRaw = raw
         }
         return extraCache
@@ -460,7 +469,7 @@ object Prefs {
     /** True while the nightly window or an extra block is running. */
     fun scheduledNow(c: Context): Boolean = inBlockedWindow(c) || activeExtraBlocks(c).isNotEmpty()
 
-    enum class BlockChange { OK, LOCKED, INVALID, LOOSER, NO_ROOM }
+    enum class BlockChange { OK, LOCKED, INVALID, LOOSER, NO_ROOM, OVERLAP }
 
     /**
      * Adds or replaces a block. Like the schedule it is refused while a block
@@ -471,7 +480,9 @@ object Prefs {
         if (!b.isValid()) return BlockChange.INVALID
         val all = extraBlocks(c)
         val old = all.firstOrNull { it.id == b.id }
-        if (armed(c) && old != null && !ExtraBlocks.notLooser(old, b)) return BlockChange.LOOSER
+        if (armed(c) && old != null && BlockLock.locked(c, b.id) && !ExtraBlocks.notLooser(old, b)) return BlockChange.LOOSER
+        val others = listOf(effectivePlan(c)) + all.filter { it.id != b.id }.map { it.plan() }
+        if (b.enabled && Overlap.clash(b.plan(), old?.plan(), others)) return BlockChange.OVERLAP
         val next = if (old == null) all + b else all.map { if (it.id == b.id) b else it }
         if (!ExtraBlocks.leavesRoom(effectivePlan(c), next)) return BlockChange.NO_ROOM
         writeBlocks(c, next)
@@ -482,7 +493,8 @@ object Prefs {
         if (configLocked(c)) return BlockChange.LOCKED
         val all = extraBlocks(c)
         val old = all.firstOrNull { it.id == id } ?: return BlockChange.OK
-        if (armed(c) && old.enabled) return BlockChange.LOOSER
+        if (armed(c) && old.enabled && BlockLock.locked(c, id)) return BlockChange.LOOSER
+        BlockLock.lock(c, id)
         writeBlocks(c, all - old)
         return BlockChange.OK
     }
@@ -501,10 +513,10 @@ object Prefs {
                     .put("on", JSONArray(b.on.toList()))
             )
         }
-        sp(c).edit().putString(KEY_EXTRA, arr.toString()).apply()
+        sp(c).edit().putString(KEY_EXTRA, arr.toString()).putString("extraBak", arr.toString()).apply()
     }
 
-    private fun decodeBlocks(raw: String): List<ExtraBlock> {
+    private fun decodeBlocks(raw: String): List<ExtraBlock>? {
         if (raw.isEmpty()) return emptyList()
         return try {
             val arr = JSONArray(raw)
@@ -521,7 +533,7 @@ object Prefs {
                 )
             }
         } catch (_: Exception) {
-            emptyList()
+            null
         }
     }
 

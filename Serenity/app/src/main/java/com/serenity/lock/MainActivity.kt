@@ -50,7 +50,7 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
-            refresh()
+            refresh(fromTick = true)
             ui.postDelayed(this, 10_000)
         }
     }
@@ -349,7 +349,9 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- refresh
 
-    private fun refresh() {
+    private var settingsKey = ""
+
+    private fun refresh(fromTick: Boolean = false) {
         val list = checklist()
         val adminOn = list.admin
 
@@ -390,7 +392,14 @@ class MainActivity : Activity() {
         statusDot.setTextColor(stateColor)
 
         buildHome(armed, blocking)
-        buildSettings(armed, blocking, strict)
+        // Timestamps are left out: the minute covers what changes with time.
+        val values = Prefs.sp(this).all.filterValues { it !is Long }
+        val key = "${System.currentTimeMillis() / 60_000}|$list|${Hardening.weakSpots(this)}|" +
+            "$armed|$blocking|$strict|${values.hashCode()}"
+        if (!fromTick || key != settingsKey) {
+            settingsKey = key
+            buildSettings(armed, blocking, strict)
+        }
         if (screen == SCREEN_HISTORY) buildHistory()
     }
 
@@ -570,7 +579,26 @@ class MainActivity : Activity() {
             addHardening()
         }
         settingsList.addView(dayDial())
-        settingsList.addView(section(getString(R.string.section_schedule)))
+        settingsList.addView(section(getString(R.string.blocks_title)))
+        settingsList.addView(
+            row(
+                getString(R.string.row_zone),
+                if (strict) getString(R.string.zone_left, Schedule.formatDuration(Prefs.strictRemaining(this)))
+                else getString(R.string.action_now),
+                armed && !strict,
+                if (strict) accent else grey
+            ) { zoneDialog() }
+        )
+        settingsList.addView(
+            row(
+                getString(R.string.row_free),
+                if (Prefs.freeBlocker(this)) getString(R.string.state_on) else getString(R.string.state_off),
+                // Enabled while it is on, too - that is how it is switched off.
+                armed || Prefs.freeBlocker(this),
+                if (Prefs.freeBlocker(this)) accent else grey
+            ) { freeBlockerDialog() }
+        )
+        settingsList.addView(hintText(getString(R.string.free_hint)))
         settingsList.addView(
             row(getString(R.string.row_start), Schedule.format(Prefs.start(this)), !cfgLocked && !Prefs.weeklyOn(this)) {
                 pickTime(true)
@@ -583,7 +611,6 @@ class MainActivity : Activity() {
         )
         addNightRow(armed)
 
-        settingsList.addView(section(getString(R.string.section_blocks)))
         for (b in Prefs.extraBlocks(this)) {
             settingsList.addView(
                 row(
@@ -593,6 +620,19 @@ class MainActivity : Activity() {
                     !cfgLocked,
                     if (b.enabled) accent else grey
                 ) { editBlock(b) }
+            )
+            val left = BlockLock.left(this, b.id)
+            settingsList.addView(
+                row(
+                    "    Lock",
+                    when (left) {
+                        null -> "Locked"
+                        0L -> "Unlocked"
+                        else -> "Unlocks in " + Schedule.formatDuration(left)
+                    },
+                    true,
+                    if (left == null) amber else grey
+                ) { lockDialog(b) }
             )
         }
         settingsList.addView(
@@ -638,25 +678,6 @@ class MainActivity : Activity() {
             ) { toggleArm() }
         )
         settingsList.addView(hintText(getString(R.string.armed_hint)))
-        settingsList.addView(
-            row(
-                getString(R.string.row_zone),
-                if (strict) getString(R.string.zone_left, Schedule.formatDuration(Prefs.strictRemaining(this)))
-                else getString(R.string.action_now),
-                armed && !strict,
-                if (strict) accent else grey
-            ) { zoneDialog() }
-        )
-        settingsList.addView(
-            row(
-                getString(R.string.row_free),
-                if (Prefs.freeBlocker(this)) getString(R.string.state_on) else getString(R.string.state_off),
-                // Enabled while it is on, too - that is how it is switched off.
-                armed || Prefs.freeBlocker(this),
-                if (Prefs.freeBlocker(this)) accent else grey
-            ) { freeBlockerDialog() }
-        )
-        settingsList.addView(hintText(getString(R.string.free_hint)))
 
         // ---- optional features
         settingsList.addView(section(getString(R.string.section_options)))
@@ -1073,6 +1094,8 @@ class MainActivity : Activity() {
             val other = if (isStart) Prefs.end(this) else Prefs.start(this)
             if (v == other) {
                 toast(getString(R.string.err_same_time))
+            } else if (Prefs.nightOverlaps(this, if (isStart) v else other, if (isStart) other else v)) {
+                toast(getString(R.string.block_overlap))
             } else {
                 val ok = if (isStart) Prefs.trySetWindow(this, v, other) else Prefs.trySetWindow(this, other, v)
                 if (!ok) {
@@ -2067,11 +2090,32 @@ class MainActivity : Activity() {
                 Prefs.BlockChange.INVALID -> R.string.block_invalid
                 Prefs.BlockChange.LOOSER -> R.string.block_stricter_toast
                 Prefs.BlockChange.NO_ROOM -> R.string.block_no_room
+                Prefs.BlockChange.OVERLAP -> R.string.block_overlap
             }
         )
     )
 
     /** Creates a block ([old] is null) or edits one. */
+    private fun lockDialog(b: ExtraBlock) {
+        if (BlockLock.left(this, b.id) != null) {
+            BlockLock.lock(this, b.id) // locking again only makes it stricter
+            refresh()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Unlock " + b.name + "?")
+            .setMessage(
+                "You can change or delete it after " +
+                    Schedule.formatDuration(BlockLock.waitMs(this)) + "."
+            )
+            .setPositiveButton("Unlock") { _, _ ->
+                BlockLock.startUnlock(this, b.id)
+                refresh()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun editBlock(old: ExtraBlock?) {
         if (Prefs.configLocked(this)) {
             toast(getString(R.string.cfg_locked_toast))
@@ -2160,7 +2204,7 @@ class MainActivity : Activity() {
         val count = badge(getString(R.string.count_apps, apps.size), accent)
         count.setOnClickListener {
             // Armed: nothing may come on that the saved block keeps closed.
-            pickBlockApps(apps, if (armed && old != null && old.enabled) old.on else null) {
+            pickBlockApps(apps, if (armed && old != null && old.enabled && BlockLock.locked(this, old.id)) old.on else null) {
                 apps = it
                 count.text = getString(R.string.count_apps, it.size)
             }
