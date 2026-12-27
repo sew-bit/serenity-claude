@@ -162,6 +162,7 @@ class KeepAliveService : Service() {
     // ------------------------------------------------------------------ guard
 
     private fun guard() {
+        runCatching { BlockedDays.tick(this) }
         val armed = Prefs.armed(this)
         val blocking = Prefs.blockingNow(this)
 

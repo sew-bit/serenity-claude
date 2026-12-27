@@ -578,7 +578,9 @@ class MainActivity : Activity() {
             settingsList.addView(checklistRows(list))
             addHardening()
         }
-        settingsList.addView(dayDial())
+        settingsList.addView(
+            row("Days blocked 23 h or more", BlockedDays.count(this).toString(), true) {}
+        )
         settingsList.addView(section(getString(R.string.blocks_title)))
         settingsList.addView(
             row(
@@ -635,10 +637,6 @@ class MainActivity : Activity() {
                 ) { lockDialog(b) }
             )
         }
-        settingsList.addView(
-            row(getString(R.string.row_add_block), getString(R.string.action_now), !cfgLocked) { editBlock(null) }
-        )
-        settingsList.addView(hintText(getString(R.string.blocks_hint)))
 
         if (Prefs.weeklyOn(this)) {
         settingsList.addView(
@@ -759,18 +757,6 @@ class MainActivity : Activity() {
                 ) { exitFlow() }
             )
         }
-    }
-
-    private fun dayDial(): View {
-        val week = TrustedClock.localWeekMinute(this)
-        val day = week / Schedule.MINUTES_PER_DAY
-        val main = if (Prefs.weeklyOn(this)) Prefs.weeklyPlan(this)
-        else Weekly.uniform(Prefs.start(this), Prefs.end(this))
-        val plans = listOf(main) + Prefs.extraBlocks(this).map { it.plan() }
-        val blocked = BooleanArray(Schedule.MINUTES_PER_DAY) { m ->
-            plans.any { Weekly.blocked(it, day, m) }
-        }
-        return DayDial(this, blocked, week % Schedule.MINUTES_PER_DAY, accent)
     }
 
     private fun addHardening() {

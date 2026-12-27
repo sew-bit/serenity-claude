@@ -142,6 +142,7 @@ object Prefs {
     /** Switching the blocker off is refused while the strict mode is running. */
     fun setArmed(c: Context, v: Boolean) {
         if (!v && (strictActive(c) || nightLockOn(c))) return
+        if (!v) BlockedDays.reset(c)
         val e = sp(c).edit().putBoolean("armed", v)
         // The free blocker belongs to one armed period. Any change of the armed
         // state ends it, so it cannot come back by itself on the next arming.
