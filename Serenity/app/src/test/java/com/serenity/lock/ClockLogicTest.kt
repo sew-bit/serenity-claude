@@ -63,11 +63,35 @@ class ClockLogicTest {
     }
 
     @Test
-    fun `after a reboot manual time is never earlier than the last trusted time`() {
+    fun `after a reboot manual time counts from the last trusted time`() {
         val s = resolve(null, T0, 0, boot = 7, auto = false).state
         val seen = resolve(s, T0 + 4 * H, 4 * H, boot = 7, auto = false) // trusted T0+4h
-        val r = resolve(seen.state, T0 - 6 * H, 500, boot = 8, auto = false)
-        assertEquals(T0 + 4 * H, r.trusted)
+        // set back, and set forward: neither moves the trusted time
+        for (wall in listOf(T0 - 6 * H, T0 + 600 * H)) {
+            val r = resolve(seen.state, wall, 500, boot = 8, auto = false)
+            assertEquals(T0 + 4 * H + 500, r.trusted)
+            assertEquals(wall - r.trusted, r.skewMs)
+        }
+    }
+
+    @Test
+    fun `a clock set forward before a reboot does not end a zone`() {
+        var s = resolve(null, T0, 0).state
+        val until = T0 + 72 * H
+        // manual clock, a week ahead, then restart: only the running time counts
+        val r = resolve(s, T0 + 168 * H, 60_000, boot = 8, auto = false)
+        assertTrue(r.trusted < until)
+        s = r.state
+        // the same boot goes on from there, once, not twice
+        val later = resolve(s, T0 + 170 * H, 60_000 + 2 * H, boot = 8, auto = false)
+        assertEquals(T0 + 60_000 + 2 * H, later.trusted)
+    }
+
+    @Test
+    fun `an unreadable boot number does not add the uptime again`() {
+        val s = resolve(null, T0, 100 * H, boot = 7).state
+        val r = resolve(s, T0, 101 * H, boot = -1, auto = false)
+        assertEquals(T0 + 1 * H, r.trusted)
     }
 
     @Test
@@ -288,28 +312,29 @@ class ClockLogicTest {
 
     @Test
     fun `disarm waits and the request lapses`() {
-        val w = Disarm.waitMs(2)
+        val w = Disarm.waitMs(0)
         assertEquals(24 * H, w)
-        assertEquals(Release.Step.TOO_EARLY, Disarm.step(0, w - 1, 2))
-        assertEquals(Release.Step.READY, Disarm.step(0, w, 2))
-        assertEquals(Release.Step.READY, Disarm.step(0, w + Disarm.CONFIRM_WINDOW_MS, 2))
-        assertEquals(Release.Step.LAPSED, Disarm.step(0, w + Disarm.CONFIRM_WINDOW_MS + 1, 2))
+        assertEquals(30 * 60_000L, Disarm.CONFIRM_WINDOW_MS)
+        assertEquals(Release.Step.TOO_EARLY, Disarm.step(0, w - 1, 0))
+        assertEquals(Release.Step.READY, Disarm.step(0, w, 0))
+        assertEquals(Release.Step.READY, Disarm.step(0, w + Disarm.CONFIRM_WINDOW_MS, 0))
+        assertEquals(Release.Step.LAPSED, Disarm.step(0, w + Disarm.CONFIRM_WINDOW_MS + 1, 0))
     }
 
     @Test
     fun `a daily delay always spans a whole block`() {
         // request at the worst moment of a 22:00-06:00 schedule: 06:00 -> ready 06:00 next day,
         // so the 22:00 block in between cannot be dodged
-        val w = Disarm.waitMs(2)
+        val w = Disarm.waitMs(0)
         assertTrue(w >= 24 * H)
     }
 
     @Test
     fun `the disarm delay can only get longer while armed`() {
-        assertTrue(Disarm.notLooser(1, 2))
-        assertTrue(Disarm.notLooser(2, 2))
-        assertTrue(!Disarm.notLooser(2, 1))
+        assertTrue(Disarm.notLooser(0, 1))
+        assertTrue(Disarm.notLooser(1, 1))
+        assertTrue(!Disarm.notLooser(1, 0))
         assertEquals(0, Disarm.clamp(-5))
-        assertEquals(3, Disarm.clamp(99))
+        assertEquals(1, Disarm.clamp(99))
     }
 }

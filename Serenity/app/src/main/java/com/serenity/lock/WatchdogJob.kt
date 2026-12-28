@@ -45,6 +45,7 @@ class WatchdogJob : JobService() {
         try {
             if (Prefs.armed(this)) {
                 if (!KeepAliveService.running) KeepAliveService.start(this)
+                if (!BlockerService.connected) SelfRepair.run(this)
                 if (!BlockerService.connected && Prefs.blockingNow(this)) AdminReceiver.lockNow(this)
             }
         } catch (_: Exception) {

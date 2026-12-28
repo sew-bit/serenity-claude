@@ -143,6 +143,10 @@ object Release {
             new.minutes <= old.minutes &&
             new.strictness.ordinal >= old.strictness.ordinal
     }
+
+    /** While armed, neither the settings nor the daily limit may get looser. */
+    fun changeAllowed(armed: Boolean, old: Config, oldPerDay: Int, new: Config, newPerDay: Int): Boolean =
+        !armed || (notLooser(old, new) && newPerDay <= oldPerDay)
 }
 
 /**
@@ -152,9 +156,11 @@ object Release {
  * one block that cannot be dodged.
  */
 object Disarm {
-    /** Wait options in minutes. The shortest wait is 3 hours (180 min). */
-    val WAITS_MIN = listOf(180, 360, 1440, 4320)
-    const val DEFAULT_IDX = 2
+    /** Wait options in minutes. The shortest wait is 24 hours. */
+    val WAITS_MIN = listOf(1440, 4320)
+
+    /** The options up to 2.4.1, which stored the position in this list. */
+    private val OLD_WAITS_MIN = listOf(180, 360, 1440, 4320)
     /**
      * Once the wait has passed the request stays open for this long, so the
      * blocker can still be adjusted or the request cancelled. After that the
@@ -165,6 +171,19 @@ object Disarm {
     fun clamp(i: Int): Int = i.coerceIn(0, WAITS_MIN.lastIndex)
 
     fun waitMs(i: Int): Long = WAITS_MIN[clamp(i)] * 60_000L
+
+    /**
+     * The option that stored settings mean. [minutes] is what this version
+     * stores, [oldIdx] what 2.4.1 stored; both null = never chosen. The result
+     * is never shorter than the stored wait.
+     */
+    fun storedIdx(minutes: Int?, oldIdx: Int?): Int {
+        val wanted = minutes
+            ?: oldIdx?.let { OLD_WAITS_MIN[it.coerceIn(0, OLD_WAITS_MIN.lastIndex)] }
+            ?: WAITS_MIN.first()
+        val i = WAITS_MIN.indexOfFirst { it >= wanted }
+        return if (i < 0) WAITS_MIN.lastIndex else i
+    }
 
     fun step(requestedAt: Long, now: Long, idx: Int): Release.Step {
         val elapsed = now - requestedAt
@@ -178,4 +197,23 @@ object Disarm {
 
     /** True when [newIdx] does not make leaving easier than [oldIdx]. */
     fun notLooser(oldIdx: Int, newIdx: Int): Boolean = clamp(newIdx) >= clamp(oldIdx)
+}
+
+/**
+ * Switching the free blocker off: ask, wait the disarm delay, confirm. It has
+ * its own request, and it can be asked for and confirmed during a block.
+ */
+object FreeOff {
+
+    enum class State { NOT_REQUESTED, WAITING, READY, LAPSED }
+
+    /** [requestedAt] is 0 while nothing was asked. */
+    fun state(requestedAt: Long, now: Long, delayIdx: Int): State {
+        if (requestedAt == 0L) return State.NOT_REQUESTED
+        return when (Disarm.step(requestedAt, now, delayIdx)) {
+            Release.Step.TOO_EARLY -> State.WAITING
+            Release.Step.READY -> State.READY
+            Release.Step.LAPSED -> State.LAPSED
+        }
+    }
 }

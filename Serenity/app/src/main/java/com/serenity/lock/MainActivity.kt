@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
@@ -197,6 +198,8 @@ class MainActivity : Activity() {
         if (intent?.hasCategory(Intent.CATEGORY_HOME) == true) {
             screen = SCREEN_HOME
             applyScreen()
+        } else if (intent?.getBooleanExtra(EXTRA_SHOW_SETTINGS, false) == true) {
+            goSettings()
         }
     }
 
@@ -355,31 +358,21 @@ class MainActivity : Activity() {
         val list = checklist()
         val adminOn = list.admin
 
-        // The blocker arms itself as soon as the setup is complete, and from
-        // then on it follows the schedule. It never arms itself twice, so an
-        // app the user left on purpose stays off.
-        if (list.allOk && !Prefs.setupDone(this)) {
-            Prefs.setSetupDone(this, true)
-            if (!Prefs.armed(this)) {
-                Prefs.setArmed(this, true)
-                AdminReceiver.syncSystemSettings(this, admin)
-                KeepAliveService.start(this)
-                toast(getString(R.string.toast_auto_armed))
-            }
-        }
-
         val armed = Prefs.armed(this)
         val strict = Prefs.strictActive(this)
         val blocking = Prefs.blockingNow(this)
 
-        if (armed && !adminOn && !Prefs.nightLockOn(this)) {
-            Prefs.setFreeBlocker(this, false)
-            Prefs.setArmed(this, false)
-            if (!warnedAboutAdminLoss) {
-                warnedAboutAdminLoss = true
-                toast(getString(R.string.warn_admin_lost))
-            }
+        // Losing the administrator does not disarm. The disarm button stays
+        // where it is: nothing on the way to it needs the administrator.
+        if (!AdminLoss.alertDue(armed, adminOn)) {
+            warnedAboutAdminLoss = false
+        } else if (!warnedAboutAdminLoss) {
+            warnedAboutAdminLoss = true
+            toast(getString(R.string.warn_admin_lost))
         }
+
+        // The app is the home screen, so this brings a stopped guard back at once.
+        if (armed && !KeepAliveService.running) KeepAliveService.start(this)
 
         // Red: nothing is protected. Green: a block with a time limit is
         // running. Grey: armed, but nothing is blocked at the moment.
@@ -594,7 +587,7 @@ class MainActivity : Activity() {
         settingsList.addView(
             row(
                 getString(R.string.row_free),
-                if (Prefs.freeBlocker(this)) getString(R.string.state_on) else getString(R.string.state_off),
+                freeRowValue(),
                 // Enabled while it is on, too - that is how it is switched off.
                 armed || Prefs.freeBlocker(this),
                 if (Prefs.freeBlocker(this)) accent else grey
@@ -792,7 +785,27 @@ class MainActivity : Activity() {
                 true
             ) { cloneDialog() }
         )
+        val repair = SelfRepair.granted(this)
+        settingsList.addView(
+            row(
+                getString(R.string.row_self_repair),
+                getString(if (repair) R.string.state_on else R.string.state_off),
+                true,
+                if (repair) accent else amber
+            ) { selfRepairDialog() }
+        )
         settingsList.addView(hintText(getString(R.string.hardening_hint)))
+    }
+
+    /** Says whether the grant is there, and how to give it. */
+    private fun selfRepairDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.row_self_repair)
+            .setMessage(
+                if (SelfRepair.granted(this)) R.string.self_repair_on_text else R.string.self_repair_off_text
+            )
+            .setPositiveButton(R.string.close, null)
+            .show()
     }
 
     /** The six rows of the checklist. */
@@ -873,7 +886,6 @@ class MainActivity : Activity() {
             toast(getString(R.string.missing_setup, missing.joinToString(", ")))
             return
         }
-        Prefs.setSetupDone(this, true)
         Prefs.setArmed(this, true)
         AdminReceiver.syncSystemSettings(this, admin)
         requestNotifications()
@@ -1003,16 +1015,7 @@ class MainActivity : Activity() {
      */
     private fun freeBlockerDialog() {
         if (Prefs.freeBlocker(this)) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.free_off_title)
-                .setMessage(R.string.free_off_message)
-                .setPositiveButton(R.string.free_off) { _, _ ->
-                    Prefs.setFreeBlocker(this, false)
-                    toast(getString(R.string.free_stopped))
-                    refresh()
-                }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            freeOffDialog()
             return
         }
         if (!Prefs.armed(this)) {
@@ -1021,14 +1024,63 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.free_title)
-            .setMessage(R.string.free_message)
+            .setMessage(getString(R.string.free_message, disarmLabel(Prefs.disarmDelayIdx(this))))
             .setPositiveButton(R.string.free_on) { _, _ ->
-                Prefs.setFreeBlocker(this, true)
+                Prefs.startFreeBlocker(this)
                 toast(getString(R.string.free_started))
                 refresh()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    private fun freeRowValue(): String {
+        if (!Prefs.freeBlocker(this)) return getString(R.string.state_off)
+        return when (Prefs.freeOffState(this)) {
+            FreeOff.State.WAITING ->
+                getString(R.string.free_row_wait, Schedule.formatDuration(Prefs.freeOffWaitLeft(this)))
+            FreeOff.State.READY -> getString(R.string.free_row_ready)
+            else -> getString(R.string.state_on)
+        }
+    }
+
+    /** Switching the free blocker off: ask, wait the disarm delay, confirm. */
+    private fun freeOffDialog() {
+        val label = disarmLabel(Prefs.disarmDelayIdx(this))
+        val builder = AlertDialog.Builder(this).setTitle(R.string.free_off_title)
+        val cancelRequest = android.content.DialogInterface.OnClickListener { _, _ ->
+            Prefs.cancelFreeOffRequest(this)
+            refresh()
+        }
+        when (Prefs.freeOffState(this)) {
+            FreeOff.State.WAITING -> builder
+                .setMessage(
+                    getString(R.string.disarm_wait_text, Schedule.formatDuration(Prefs.freeOffWaitLeft(this)))
+                )
+                .setPositiveButton(R.string.release_check) { _, _ -> freeOffDialog() }
+                .setNegativeButton(R.string.release_cancel, cancelRequest)
+            FreeOff.State.READY -> builder
+                .setMessage(R.string.free_off_ready)
+                .setPositiveButton(R.string.free_off) { _, _ ->
+                    toast(
+                        getString(
+                            if (Prefs.confirmFreeOff(this) == FreeOff.State.READY) R.string.free_stopped
+                            else R.string.disarm_lapsed_toast
+                        )
+                    )
+                    refresh()
+                }
+                .setNegativeButton(R.string.release_cancel, cancelRequest)
+            FreeOff.State.NOT_REQUESTED, FreeOff.State.LAPSED -> builder
+                .setMessage(getString(R.string.free_off_message, label))
+                .setPositiveButton(R.string.release_request) { _, _ ->
+                    Prefs.requestFreeOff(this)
+                    toast(getString(R.string.disarm_requested, label))
+                    refresh()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        }
+        builder.show()
     }
 
     /** "15 min", "1h 30m", "2 hours", "1 day". */
@@ -1124,7 +1176,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ disarm
 
     private fun disarmLabel(idx: Int): String = getString(
-        intArrayOf(R.string.delay_3h, R.string.delay_6h, R.string.delay_24h, R.string.delay_3d)[Disarm.clamp(idx)]
+        intArrayOf(R.string.delay_24h, R.string.delay_3d)[Disarm.clamp(idx)]
     )
 
     /** How long switching the blocker off takes. While armed it can only get longer. */
@@ -1432,8 +1484,7 @@ class MainActivity : Activity() {
                     Release.MINUTES[minIdx],
                     Release.Strictness.values()[strict]
                 )
-                if (Prefs.trySetReleaseConfig(this, n)) {
-                    Prefs.setReleasePerDay(this, Release.PER_DAY[perDayIdx])
+                if (Prefs.trySetReleaseConfig(this, n, Release.PER_DAY[perDayIdx])) {
                     toast(getString(R.string.release_cfg_saved))
                 } else {
                     toast(getString(R.string.release_cfg_stricter_toast))
@@ -2637,9 +2688,12 @@ class MainActivity : Activity() {
 
     private fun activateAdmin() {
         try {
+            // Lets the protection know that this screen was asked for here.
+            AdminActivation.askedAtMono = SystemClock.elapsedRealtime()
             startActivity(
                 Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
                     .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                    .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.admin_explanation))
             )
         } catch (_: Exception) {
             toast(getString(R.string.err_open_settings))
@@ -2955,6 +3009,9 @@ class MainActivity : Activity() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     companion object {
+        /** Set by the admin alert, so the app opens on the checklist. */
+        const val EXTRA_SHOW_SETTINGS = "showSettings"
+
         /** The durations of the locked in zone, in minutes. */
         private val ZONE_MINUTES = listOf(
             5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080

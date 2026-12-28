@@ -21,7 +21,7 @@ import java.util.Collections
  *
  * It watches which application is in the foreground and
  *  1. sends the user home when a protected screen (a Settings screen that
- *     mentions Serenity) becomes visible, and
+ *     mentions Serenity) becomes visible, at any time while armed, and
  *  2. sends the user home when the blocked hours are active and the app in
  *     front is not on the allow list.
  *
@@ -51,9 +51,6 @@ class BlockerService : AccessibilityService() {
 
         private var protectedPackages: Set<String> = emptySet()
         private var protectedAt = 0L
-        private var nameProbeAt = 0L
-        private var nameProbePkg: String? = null
-        private var nameProbeResult = false
 
         /** Activity classes and on-screen labels that identify the Date & time settings. */
         @Volatile
@@ -93,12 +90,17 @@ class BlockerService : AccessibilityService() {
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:${context.packageName}")
                 ),
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+                // The uninstall confirmation: some phones have their own app for it.
+                Intent(Intent.ACTION_DELETE, Uri.parse("package:${context.packageName}"))
             )
             for (i in intents) {
                 try {
                     pm.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)
-                        ?.activityInfo?.packageName?.let { out.add(it) }
+                        ?.activityInfo?.packageName
+                        // "android" is the system's app chooser, not a settings app.
+                        ?.takeIf { it != "android" }
+                        ?.let { out.add(it) }
                 } catch (_: Exception) {
                 }
             }
@@ -260,24 +262,21 @@ class BlockerService : AccessibilityService() {
             return
         }
 
-        // 0. While automatic time and time zone are on, the Date & time screen
-        //    is closed: it is where they would be switched off. When one of
-        //    them is already off the screen stays open, so it can be fixed.
-        if (isProtected(pkg) && Hardening.autoTime(this) && Hardening.autoZone(this) &&
-            showsDateScreen(pkg, e.className?.toString())
-        ) {
-            goHome(getString(R.string.protected_msg))
-            return
-        }
-
         // 1. Protection: never show a screen that names this app.
-        if (isProtected(pkg) && showsOurName(pkg)) {
-            goHome(getString(R.string.protected_msg))
-            return
+        var activation: String? = null
+        if (isProtected(pkg)) {
+            val scan = scanProtected(pkg, e.className?.toString())
+            if (scan.closed) return
+            activation = scan.activationPkg
         }
 
         // 2. Blocked hours: only allow-listed apps may run.
-        if (Prefs.blockingNow(this) && !AllowList.isAllowedDuringWindow(this, pkg)) {
+        if (pkg != activation && Prefs.blockingNow(this) && !AllowList.isAllowedDuringWindow(this, pkg)) {
+            // The activate-admin screen was just asked for and cannot be read
+            // yet. The watchdog judges it again in a moment.
+            if (isProtected(pkg) && AdminActivation.opening(SystemClock.elapsedRealtime()) &&
+                !Hardening.isDeviceAdminActive(this)
+            ) return
             blockApp()
         }
     }
@@ -311,6 +310,9 @@ class BlockerService : AccessibilityService() {
      */
     private fun checkTopWindow() {
         if (!Prefs.armed(this)) return
+        // Protected screens are closed whenever armed, block or no block.
+        val scan = scanProtected()
+        if (scan.closed) return
         if (!Prefs.blockingNow(this)) {
             pipStrikes = 0
             return
@@ -332,7 +334,9 @@ class BlockerService : AccessibilityService() {
                     } finally {
                         recycleNode(r)
                     }
-                    if (p == null || p == packageName || AllowList.isAllowedDuringWindow(this, p)) continue
+                    if (p == null || p == packageName || p == scan.activationPkg ||
+                        AllowList.isAllowedDuringWindow(this, p)
+                    ) continue
                     offender = p
                     inPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
                         w.isInPictureInPictureMode
@@ -348,7 +352,9 @@ class BlockerService : AccessibilityService() {
             } catch (_: Exception) {
                 null
             }
-            if (pkg == null || pkg == packageName || AllowList.isAllowedDuringWindow(this, pkg)) {
+            if (pkg == null || pkg == packageName || pkg == scan.activationPkg ||
+                AllowList.isAllowedDuringWindow(this, pkg)
+            ) {
                 pipStrikes = 0
                 return
             }
@@ -465,79 +471,111 @@ class BlockerService : AccessibilityService() {
         return protectedHints.any { pkg.contains(it, ignoreCase = true) }
     }
 
-    /** True when the visible screen mentions Serenity (by label or package). */
-    private fun showsOurName(pkg: String): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (nameProbePkg == pkg && now - nameProbeAt < 1500) return nameProbeResult
+    /** [closed]: the user was sent home. [activationPkg]: shows the activate-admin screen. */
+    private class Scan(val closed: Boolean, val activationPkg: String? = null)
 
-        var result = false
+    /**
+     * Judges every window of a protected app that is on the screen. Nothing is
+     * cached: a page reached a moment after a harmless one is read like any
+     * other.
+     *
+     * [eventPkg] and [eventClass] come from the accessibility event, when there
+     * is one.
+     */
+    private fun scanProtected(eventPkg: String? = null, eventClass: String? = null): Scan {
+        val clockAutomatic = Hardening.autoTime(this) && Hardening.autoZone(this)
+        val protectedEvent = eventPkg != null && isProtected(eventPkg)
+
+        // The Date & time activity is known by its class before its text is there.
+        if (protectedEvent && clockAutomatic && eventClass != null && eventClass in dateScreenClasses) {
+            goHome(getString(R.string.protected_msg))
+            return Scan(true)
+        }
+
+        var activationPkg: String? = null
+        val roots = ArrayList<Pair<AccessibilityNodeInfo, Boolean>>() // root, is the active window
         try {
-            val label = getString(R.string.app_name)
-            // The active window, and every window of the same package: the
-            // focused one can be missing or be a different window.
-            val roots = ArrayList<AccessibilityNodeInfo>()
-            rootInActiveWindow?.let { roots.add(it) }
-            try {
-                windows?.forEach { w ->
-                    if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                        val r = w.root
-                        if (r != null) {
-                            if (r.packageName?.toString() == pkg) roots.add(r) else recycleNode(r)
-                        }
-                    }
+            rootInActiveWindow?.let { roots.add(it to true) }
+        } catch (_: Exception) {
+        }
+        try {
+            windows?.forEach { w ->
+                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    w.root?.let { roots.add(it to false) }
                 }
-            } catch (_: Exception) {
             }
-            result = roots.any { treeMentions(it, label) || treeMentions(it, packageName) }
         } catch (_: Exception) {
-            result = false
         }
-        nameProbePkg = pkg
-        nameProbeAt = now
-        nameProbeResult = result
-        return result
-    }
 
-    private var dateProbeAt = 0L
-    private var dateProbePkg: String? = null
-    private var dateProbeResult = false
-
-    /** True when the visible screen is the Date & time settings. */
-    private fun showsDateScreen(pkg: String, className: String?): Boolean {
-        if (className != null && className in dateScreenClasses) return true
-        val needles = dateNeedles
-        if (needles.isEmpty()) return false
-        val now = SystemClock.elapsedRealtime()
-        if (dateProbePkg == pkg && now - dateProbeAt < 1500) return dateProbeResult
-        var result = false
+        var closed = false
         try {
-            val roots = ArrayList<AccessibilityNodeInfo>()
-            rootInActiveWindow?.let { roots.add(it) }
-            result = roots.any { r -> needles.any { treeMentions(r, it) } }
+            for ((root, active) in roots) {
+                val p = root.packageName?.toString() ?: continue
+                if (p == packageName) continue
+                // The active window is also read when the event came from a
+                // protected app, whatever package draws it.
+                if (!isProtected(p) && !(active && protectedEvent)) continue
+                when (judge(root, clockAutomatic)) {
+                    ScreenRules.Verdict.CLOSE -> {
+                        closed = true
+                        break
+                    }
+                    ScreenRules.Verdict.LET_THROUGH -> activationPkg = p
+                    ScreenRules.Verdict.PASS -> {}
+                }
+            }
         } catch (_: Exception) {
-            result = false
+        } finally {
+            roots.forEach { recycleNode(it.first) }
         }
-        dateProbePkg = pkg
-        dateProbeAt = now
-        dateProbeResult = result
-        return result
+
+        if (closed) {
+            goHome(getString(R.string.protected_msg))
+            return Scan(true)
+        }
+        return Scan(false, activationPkg)
     }
 
-    private fun treeMentions(root: AccessibilityNodeInfo, needle: String): Boolean {
+    private fun judge(root: AccessibilityNodeInfo, clockAutomatic: Boolean): ScreenRules.Verdict {
+        val ourNames = listOf(getString(R.string.app_name), packageName)
+        // Only looked for while the activate-admin screen may be let through.
+        val adminMissing = !Hardening.isDeviceAdminActive(this)
+        val asked = adminMissing && AdminActivation.asked(SystemClock.elapsedRealtime())
+        val adminTexts = if (asked) {
+            listOf(getString(R.string.admin_explanation), getString(R.string.admin_description))
+        } else {
+            emptyList()
+        }
+        val dates = if (clockAutomatic) dateNeedles else emptyList()
+
+        val found = textsOn(root, ourNames + dates + adminTexts)
+        return ScreenRules.verdict(
+            namesUs = ourNames.any { it in found },
+            dateScreen = dates.any { it in found },
+            clockAutomatic = clockAutomatic,
+            adminActivation = ScreenRules.isAdminActivation(adminMissing, asked, adminTexts.any { it in found })
+        )
+    }
+
+    /** Which of [needles] appear in the text of this window. One walk for all of them. */
+    private fun textsOn(root: AccessibilityNodeInfo, needles: List<String>): Set<String> {
+        val found = HashSet<String>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         val recycled = ArrayList<AccessibilityNodeInfo>()
         stack.add(root)
         var visited = 0
         try {
-            while (stack.isNotEmpty() && visited < 800) {
+            while (stack.isNotEmpty() && visited < 800 && found.size < needles.size) {
                 val node = stack.removeLast()
                 visited++
                 try {
                     val text = node.text
                     val desc = node.contentDescription
-                    if ((text != null && text.contains(needle, ignoreCase = true)) ||
-                        (desc != null && desc.contains(needle, ignoreCase = true))
-                    ) return true
+                    for (needle in needles) {
+                        if ((text != null && text.contains(needle, ignoreCase = true)) ||
+                            (desc != null && desc.contains(needle, ignoreCase = true))
+                        ) found.add(needle)
+                    }
                     for (i in 0 until node.childCount) {
                         val child = node.getChild(i) ?: continue
                         stack.add(child)
@@ -547,17 +585,9 @@ class BlockerService : AccessibilityService() {
                 }
             }
         } finally {
-            if (android.os.Build.VERSION.SDK_INT < 33) {
-                for (n in recycled) {
-                    try {
-                        @Suppress("DEPRECATION")
-                        n.recycle()
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+            recycled.forEach { recycleNode(it) }
         }
-        return false
+        return found
     }
 
 }

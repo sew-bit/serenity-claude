@@ -14,9 +14,10 @@ package com.serenity.lock
  *    projected forward from the last moment the wall clock was trusted. The
  *    monotonic clock keeps running in deep sleep and cannot be edited.
  *
- * After a reboot the monotonic clock restarts and cannot be projected, so the
- * wall clock is used again, but it is never allowed to be earlier than the last
- * trusted time (moving the clock back cannot shorten or skip a block).
+ * After a reboot the monotonic clock restarts. With automatic time on the wall
+ * clock is used again. With it off the wall clock proves nothing, so the time
+ * is the last trusted time plus the time since the boot: time with the phone
+ * off is not counted.
  */
 object ClockMath {
 
@@ -50,9 +51,11 @@ object ClockMath {
             return Result(wall, offset, State(wall, mono, boot, offset, wall), 0L)
         }
 
-        val rebooted = boot != prev.boot || mono < prev.anchorMono
+        // A boot number that cannot be read is not a reboot: counting the whole
+        // uptime on top again would move the time forward.
+        val rebooted = mono < prev.anchorMono || (boot >= 0 && prev.boot >= 0 && boot != prev.boot)
         if (rebooted) {
-            val t = if (autoTime) wall else maxOf(wall, prev.lastTrusted)
+            val t = if (autoTime) wall else prev.lastTrusted + mono
             return Result(t, offset, State(t, mono, boot, offset, t), wall - t)
         }
 

@@ -119,7 +119,7 @@ switched off, and the app says so when you tap them.
    **Extra** section checks the whole chain, and you can try to open a
    blocked app to see it close.
 
-From this point on the blocker arms itself and follows the schedule. The dot in
+The blocker does not arm itself. Once you arm it, it follows the schedule. The dot in
 the top left corner says what it is doing: red = not armed, green = a timed
 block is running, grey = armed but nothing is blocked at the moment.
 

@@ -27,13 +27,13 @@ class AdminReceiver : DeviceAdminReceiver() {
         context.getString(R.string.admin_disable_warning)
 
     /**
-     * Called when the admin rights are actually revoked. The app must not stay
-     * armed without the administrator, otherwise the user could not reach the
-     * disarm button any more.
-     */    override fun onDisabled(context: Context, intent: Intent) {
+     * Called when the admin rights are actually revoked. The blocker stays
+     * armed; the guard raises the alert. The disarm button is inside the app
+     * and does not need the administrator.
+     */
+    override fun onDisabled(context: Context, intent: Intent) {
         super.onDisabled(context, intent)
-        Prefs.setArmed(context, false)
-        KeepAliveService.stop(context)
+        if (Prefs.armed(context)) KeepAliveService.start(context)
     }
 
     companion object {

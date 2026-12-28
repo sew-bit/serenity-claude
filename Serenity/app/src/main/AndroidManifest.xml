@@ -17,6 +17,12 @@
     <!-- Asks the system not to stop the guard in the background. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Self-repair: switches the accessibility service back on. It is only
+         granted by hand: adb shell pm grant ... WRITE_SECURE_SETTINGS -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- A short vibration when a blocked app is closed. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -60,6 +66,10 @@
         </intent>
         <intent>
             <action android:name="android.settings.MANAGE_UNKNOWN_APP_SOURCES" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DELETE" />
+            <data android:scheme="package" />
         </intent>
     </queries>
 

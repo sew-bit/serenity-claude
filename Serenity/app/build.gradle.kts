@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// The release key comes from the environment (GitHub Secrets in CI).
+// It is never stored in the repository. See docs/RELEASE.md.
+val keystorePath: String? = System.getenv("SERENITY_KEYSTORE_FILE")
+val keystorePassword: String? = System.getenv("SERENITY_KEYSTORE_PASSWORD")
+
 android {
     namespace = "com.serenity.lock"
     compileSdk = 34
@@ -11,8 +16,20 @@ android {
         applicationId = "com.serenity.lock"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "2.4.1"
+        versionCode = 14
+        versionName = "2.5.1"
+    }
+
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = "serenity"
+                // keytool's default PKCS12 store uses one password for both.
+                keyPassword = keystorePassword
+            }
+        }
     }
 
     buildTypes {
@@ -20,6 +37,7 @@ android {
             isMinifyEnabled = false
         }
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

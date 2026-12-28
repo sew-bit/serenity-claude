@@ -13,7 +13,7 @@ object BlockLock {
     private const val NOTICE_MS = 6 * 60 * 60_000L
 
     fun waitMs(c: Context): Long =
-        maxOf(NOTICE_MS, Disarm.WAITS_MIN[Prefs.disarmDelayIdx(c)].toLong() * 60_000L)
+        maxOf(NOTICE_MS, Disarm.waitMs(Prefs.disarmDelayIdx(c)))
 
     /** Null = locked, 0 = unlocked, otherwise time until unlocked. */
     fun left(c: Context, id: Long): Long? {

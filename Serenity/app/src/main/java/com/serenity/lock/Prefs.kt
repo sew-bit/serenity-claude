@@ -40,6 +40,13 @@ object Prefs {
     // The extra blocks, as JSON.
     private const val KEY_EXTRA = "extraBlocks"
 
+    // The disarm delay in minutes, and the index that 2.4.1 stored instead.
+    private const val KEY_DISARM_MIN = "disarmMin"
+    private const val KEY_DISARM_OLD_IDX = "disarmIdx"
+
+    // When switching the free blocker off was asked for, on the trusted clock.
+    private const val KEY_FREE_OFF = "freeOffReqAt"
+
     fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     // ---------------------------------------------------------------- schedule
@@ -146,27 +153,50 @@ object Prefs {
         val e = sp(c).edit().putBoolean("armed", v)
         // The free blocker belongs to one armed period. Any change of the armed
         // state ends it, so it cannot come back by itself on the next arming.
-        if (v != armed(c)) e.putBoolean("freeBlocker", false)
+        if (v != armed(c)) e.putBoolean("freeBlocker", false).remove(KEY_FREE_OFF)
         e.apply()
     }
-
-    /**
-     * True once the app armed itself for the first time.
-     *
-     * The blocker arms itself as soon as the setup is complete, and from then
-     * on it follows the schedule. This flag makes sure that an app the user
-     * left on purpose is never armed behind their back again.
-     */
-    fun setupDone(c: Context): Boolean = sp(c).getBoolean("setupDone", false)
-
-    fun setSetupDone(c: Context, v: Boolean) =
-        sp(c).edit().putBoolean("setupDone", v).apply()
 
     /** The free blocker: no time limit, it blocks until it is switched off. */
     fun freeBlocker(c: Context): Boolean = sp(c).getBoolean("freeBlocker", false)
 
-    fun setFreeBlocker(c: Context, v: Boolean) {
-        sp(c).edit().putBoolean("freeBlocker", v).apply()
+    /** Switching it on only makes things stricter. An old request to end it does not count. */
+    fun startFreeBlocker(c: Context) {
+        if (!armed(c)) return
+        sp(c).edit().putBoolean("freeBlocker", true).remove(KEY_FREE_OFF).apply()
+    }
+
+    private fun freeOffRequestAt(c: Context): Long = sp(c).getLong(KEY_FREE_OFF, 0L)
+
+    fun freeOffState(c: Context): FreeOff.State =
+        FreeOff.state(freeOffRequestAt(c), TrustedClock.now(c), disarmDelayIdx(c))
+
+    fun freeOffWaitLeft(c: Context): Long {
+        val at = freeOffRequestAt(c)
+        if (at == 0L) return 0L
+        return (Disarm.waitMs(disarmDelayIdx(c)) - (TrustedClock.now(c) - at)).coerceAtLeast(0L)
+    }
+
+    /** Starts the wait before the free blocker can be switched off. */
+    fun requestFreeOff(c: Context) {
+        if (!freeBlocker(c)) return
+        sp(c).edit().putLong(KEY_FREE_OFF, TrustedClock.now(c)).apply()
+    }
+
+    fun cancelFreeOffRequest(c: Context) {
+        sp(c).edit().remove(KEY_FREE_OFF).apply()
+    }
+
+    /** Switches the free blocker off, only once the wait is over. READY = done. */
+    fun confirmFreeOff(c: Context): FreeOff.State {
+        val state = freeOffState(c)
+        when (state) {
+            FreeOff.State.READY ->
+                sp(c).edit().putBoolean("freeBlocker", false).remove(KEY_FREE_OFF).apply()
+            FreeOff.State.LAPSED -> cancelFreeOffRequest(c)
+            else -> {}
+        }
+        return state
     }
 
     /**
@@ -367,6 +397,7 @@ object Prefs {
             // Pending requests to get out do not survive the lock.
             .remove("disarmReqAt")
             .remove("relReqAt")
+            .remove(KEY_FREE_OFF)
             .apply()
         return true
     }
@@ -715,11 +746,16 @@ object Prefs {
         )
     }
 
-    /** Saves the release settings. Locked while a block runs; while armed they can only get stricter. */
-    fun trySetReleaseConfig(c: Context, n: Release.Config): Boolean {
+    /**
+     * Saves the release settings and the daily limit together. Locked while a
+     * block runs; while armed they can only get stricter.
+     */
+    fun trySetReleaseConfig(c: Context, n: Release.Config, perDay: Int): Boolean {
         if (configLocked(c)) return false
-        if (armed(c) && !Release.notLooser(releaseConfig(c), n)) return false
+        val day = perDay.coerceIn(1, Release.PER_DAY.last())
+        if (!Release.changeAllowed(armed(c), releaseConfig(c), releasePerDay(c), n, day)) return false
         sp(c).edit()
+            .putInt("relPerDay", day)
             .putBoolean("relOn", n.enabled)
             .putInt("relPerWeek", n.perWeek)
             .putInt("relMinutes", n.minutes)
@@ -758,11 +794,6 @@ object Prefs {
     /** How many releases a day are allowed (max 2). */
     fun releasePerDay(c: Context): Int =
         sp(c).getInt("relPerDay", Release.PER_DAY.last()).coerceIn(1, Release.PER_DAY.last())
-
-    /** Saves how many releases a day are allowed (max 2). */
-    fun setReleasePerDay(c: Context, perDay: Int) {
-        sp(c).edit().putInt("relPerDay", perDay.coerceIn(1, Release.PER_DAY.last())).apply()
-    }
 
     /** Releases still allowed today. */
     fun releaseUsesLeftToday(c: Context): Int =
@@ -864,14 +895,22 @@ object Prefs {
     // ------------------------------------------------------------ disarm delay
 
     /** Index into [Disarm.WAITS_MIN]: how long switching the blocker off takes. */
-    fun disarmDelayIdx(c: Context): Int =
-        Disarm.clamp(sp(c).getInt("disarmIdx", Disarm.DEFAULT_IDX))
+    fun disarmDelayIdx(c: Context): Int {
+        val p = sp(c)
+        return Disarm.storedIdx(
+            if (p.contains(KEY_DISARM_MIN)) p.getInt(KEY_DISARM_MIN, 0) else null,
+            if (p.contains(KEY_DISARM_OLD_IDX)) p.getInt(KEY_DISARM_OLD_IDX, 0) else null
+        )
+    }
 
     /** Saves the delay. Locked during a block; while armed it can only get longer. */
     fun trySetDisarmDelay(c: Context, idx: Int): Boolean {
         if (configLocked(c)) return false
         if (armed(c) && !Disarm.notLooser(disarmDelayIdx(c), idx)) return false
-        sp(c).edit().putInt("disarmIdx", Disarm.clamp(idx)).apply()
+        sp(c).edit()
+            .putInt(KEY_DISARM_MIN, Disarm.WAITS_MIN[Disarm.clamp(idx)])
+            .remove(KEY_DISARM_OLD_IDX)
+            .apply()
         return true
     }
 
@@ -909,7 +948,6 @@ object Prefs {
             Release.Step.LAPSED -> { cancelDisarmRequest(c); return DisarmConfirm.LAPSED }
             Release.Step.READY -> {}
         }
-        setFreeBlocker(c, false)
         setArmed(c, false)
         cancelDisarmRequest(c)
         return DisarmConfirm.OK

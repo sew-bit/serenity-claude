@@ -24,8 +24,9 @@ import android.provider.Settings
  * foreground counterpart:
  *
  *  - it keeps the process alive, so the accessibility service survives;
- *  - it watches the accessibility service and raises a notification the
- *    moment it is not bound any more;
+ *  - it watches the accessibility service, switches it back on when it may
+ *    (see [SelfRepair]) and raises a notification when that does not work;
+ *  - it says so when the device administrator was removed;
  *  - while the blocked hours run and the blocker is armed, it fails closed:
  *    the screen is locked once, so the phone cannot be used unprotected.
  *
@@ -35,6 +36,7 @@ class KeepAliveService : Service() {
 
     companion object {
         const val CHANNEL_ID = "serenity_guard"
+        private const val ALERT_CHANNEL_ID = "serenity_alert"
         const val NOTIF_ID = 4711
         const val ALERT_ID = 4712
         const val ACTION_STOP = "com.serenity.lock.STOP"
@@ -56,6 +58,7 @@ class KeepAliveService : Service() {
         private const val CLOCK_ALERT_ID = 4713
         private const val HARDENING_ID = 4714
         private const val CLOCK_TOLERANCE_MS = 120_000L
+        private const val ADMIN_ALERT_ID = 4715
 
         fun start(context: Context) {
             val intent = Intent(context, KeepAliveService::class.java)
@@ -82,6 +85,9 @@ class KeepAliveService : Service() {
 
     private val ui = Handler(Looper.getMainLooper())
     private var lastLockMono = 0L
+    /** When the accessibility service was first seen missing, 0 = it runs. */
+    private var downSinceMono = 0L
+    private var adminAlerted = false
 
     /** Set until the accessibility service has been seen, for at most a minute. */
     private val startedMono = android.os.SystemClock.elapsedRealtime()
@@ -126,6 +132,13 @@ class KeepAliveService : Service() {
                 false,
                 a11yObserver
             )
+            contentResolver.registerContentObserver(
+                android.provider.Settings.Secure.getUriFor(
+                    android.provider.Settings.Secure.ACCESSIBILITY_ENABLED
+                ),
+                false,
+                a11yObserver
+            )
             // A change of automatic time or the debugging switches is noticed at
             // once, not at the next two-second check.
             for (name in Hardening.watched) {
@@ -152,6 +165,7 @@ class KeepAliveService : Service() {
     override fun onDestroy() {
         running = false
         ui.removeCallbacks(tick)
+        if (!Prefs.armed(this)) cancelAdminAlert()
         try {
             contentResolver.unregisterContentObserver(a11yObserver)
         } catch (_: Exception) {
@@ -172,22 +186,32 @@ class KeepAliveService : Service() {
             return
         }
 
+        // First, so the warnings below already see the repaired state.
+        val connected = BlockerService.connected
+        val repairing = if (connected) false else SelfRepair.run(this)
+
         watchClock()
         // Carries the advance notice of the night unlock forward and saves it.
         Prefs.nightStatus(this)
         watchHardening()
+        watchAdmin()
 
-        if (BlockerService.connected) {
+        if (connected) {
             seenService = true
             lastLockMono = 0L
+            downSinceMono = 0L
+            SelfRepair.healthy()
             notifyAlive(blocking)
             recordAlive(blocking)
             return
         }
 
-        // The accessibility service is not running any more. Lock the screen,
-        // and lock it again every minute for as long as the block runs, so the
-        // phone cannot simply be unlocked and used unprotected.
+        // The accessibility service is not running. A possible repair gets a
+        // few seconds. After that, lock the screen and lock it again for as
+        // long as the block runs, so the phone cannot be used unprotected.
+        val since = android.os.SystemClock.elapsedRealtime()
+        if (downSinceMono == 0L) downSinceMono = since
+        if (since - downSinceMono < Repair.lockGraceMs(repairing, seenService)) return
         notifyAlert()
         if (blocking) {
             val now = android.os.SystemClock.elapsedRealtime()
@@ -244,6 +268,62 @@ class KeepAliveService : Service() {
                 .build()
             nm.notify(HARDENING_ID, n)
         } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------ admin guard
+
+    /** Loud, once per loss: the blocker stays armed, but it cannot lock the screen. */
+    private fun watchAdmin() {
+        if (!AdminLoss.alertDue(Prefs.armed(this), Hardening.isDeviceAdminActive(this))) {
+            if (adminAlerted) cancelAdminAlert()
+            return
+        }
+        if (adminAlerted) return
+        adminAlerted = true
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            createAlertChannel(nm)
+            // The activate screen refuses to open from a notification, so this
+            // opens Serenity, where the checklist row opens it.
+            val open = PendingIntent.getActivity(
+                this, 3,
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(MainActivity.EXTRA_SHOW_SETTINGS, true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val text = getString(R.string.admin_alert_text)
+            val n = Notification.Builder(this, ALERT_CHANNEL_ID)
+                .setContentTitle(getString(R.string.admin_alert_title))
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build()
+            nm.notify(ADMIN_ALERT_ID, n)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelAdminAlert() {
+        adminAlerted = false
+        try {
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(ADMIN_ALERT_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun createAlertChannel(nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                getString(R.string.alert_channel),
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            ch.enableVibration(true)
+            nm.createNotificationChannel(ch)
         }
     }
 
@@ -352,22 +432,14 @@ class KeepAliveService : Service() {
     private fun notifyAlert() {
         try {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val ch = NotificationChannel(
-                    "serenity_alert",
-                    getString(R.string.alert_channel),
-                    NotificationManager.IMPORTANCE_HIGH
-                )
-                ch.enableVibration(true)
-                nm.createNotificationChannel(ch)
-            }
+            createAlertChannel(nm)
             val fix = PendingIntent.getActivity(
                 this, 1,
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val n = Notification.Builder(this, "serenity_alert")
+            val n = Notification.Builder(this, ALERT_CHANNEL_ID)
                 .setContentTitle(getString(R.string.alert_title))
                 .setContentText(getString(R.string.alert_text))
                 .setStyle(
