@@ -400,7 +400,8 @@ class MainActivity : Activity() {
 
     private fun buildHome(armed: Boolean, blocking: Boolean) {
         // The list of apps changes when another block starts or ends.
-        val key = "$armed:$blocking:" + if (blocking) Prefs.activeOn(this).hashCode() else 0
+        val session = blocking && Allowance.running(this) > 0L
+        val key = "$armed:$blocking:$session:${Allowance.left(this)}:" + if (blocking) Prefs.activeOn(this).hashCode() else 0
         if (key == lastHomeKey) return
         lastHomeKey = key
 
@@ -410,8 +411,12 @@ class MainActivity : Activity() {
         homeList.addView(hint(getString(R.string.home_loading)))
 
         Thread {
-            val apps = AllowList.homeList(this, blocking)
             val every = AllowList.allApps(this)
+            // During allowance time the apps it opens are listed too.
+            val apps = if (session) {
+                val launchers = AllowList.homeApps(this)
+                every.filter { it.pkg !in launchers && AllowList.isAllowedDuringWindow(this, it.pkg) }
+            } else AllowList.homeList(this, blocking)
             ui.post {
                 homeAll = apps
                 homeEvery = every
@@ -439,6 +444,7 @@ class MainActivity : Activity() {
         // If the blocker is active, show all home apps — search is only when
         // the blocker is off, so the user can pick which apps to unblock.
         if (homeBlocking) {
+            addAllowanceRow()
             for (a in homeAll) homeList.addView(appRow(a))
             return
         }
@@ -490,6 +496,24 @@ class MainActivity : Activity() {
             homeList.addView(groupHeader(getString(R.string.group_other), rest.size))
             for (a in rest) homeList.addView(appRow(a))
         }
+    }
+
+    private fun addAllowanceRow() {
+        if (Prefs.blockReason(this) != BlockLogic.Block.SCHEDULE) return
+        val on = Allowance.running(this) > 0L
+        val min = (Allowance.left(this) + 59_999) / 60_000
+        homeList.addView(
+            row(
+                if (on) "Stop (keeps unused time)" else "Use 5 min",
+                "$min min left today",
+                on || min > 0,
+                accent
+            ) {
+                if (Allowance.running(this) > 0L) Allowance.stop(this) else Allowance.start(this)
+                lastHomeKey = ""
+                refresh()
+            }
+        )
     }
 
     /**
@@ -605,6 +629,29 @@ class MainActivity : Activity() {
             }
         )
         addNightRow(armed)
+        val weekly = Prefs.weeklyLock(this)
+        settingsList.addView(
+            row(
+                "Weekly lock (open Sun 17:00)",
+                getString(if (weekly) R.string.state_on else R.string.state_off),
+                !cfgLocked && (armed || weekly),
+                if (weekly) accent else grey
+            ) {
+                AlertDialog.Builder(this)
+                    .setTitle("Weekly lock")
+                    .setMessage(
+                        if (weekly) "Switch off and go back to the daily schedule?"
+                        else "Apps that are off stay blocked except Sunday 17:00-17:15 and 30 minutes of allowance a day. You can only switch this off on Sunday 17:00-17:15."
+                    )
+                    .setPositiveButton(if (weekly) "Switch off" else "Switch on") { _, _ ->
+                        Prefs.setWeeklyLock(this, !weekly)
+                        lastHomeKey = ""
+                        refresh()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        )
 
         for (b in Prefs.extraBlocks(this)) {
             settingsList.addView(
@@ -785,6 +832,15 @@ class MainActivity : Activity() {
                 true
             ) { cloneDialog() }
         )
+        val filter = NotificationFilter.granted(this)
+        settingsList.addView(
+            row(
+                "Notification filter",
+                getString(if (filter) R.string.state_on else R.string.state_off),
+                true,
+                if (filter) accent else amber
+            ) { notificationFilterDialog() }
+        )
         val repair = SelfRepair.granted(this)
         settingsList.addView(
             row(
@@ -798,6 +854,22 @@ class MainActivity : Activity() {
     }
 
     /** Says whether the grant is there, and how to give it. */
+    private fun notificationFilterDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Notification filter")
+            .setMessage(
+                if (NotificationFilter.granted(this)) {
+                    "On. During a block, notifications of apps that are off are hidden until it ends."
+                } else {
+                    "Off, so the notification panel closes while a blocked app has a notification.\n\n" +
+                        "Turn it on once from a computer:\nadb shell cmd notification allow_listener " +
+                        "com.serenity.lock/com.serenity.lock.NotificationFilter"
+                }
+            )
+            .setPositiveButton(R.string.close, null)
+            .show()
+    }
+
     private fun selfRepairDialog() {
         AlertDialog.Builder(this)
             .setTitle(R.string.row_self_repair)

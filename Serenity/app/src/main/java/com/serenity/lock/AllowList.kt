@@ -34,7 +34,10 @@ object AllowList {
         "com.android.incallui",
         "com.android.server.telecom",
         "com.android.emergency",
-        "com.android.permissioncontroller"
+        "com.android.permissioncontroller",
+        // The system file picker: how a PDF viewer opens a document.
+        "com.android.documentsui",
+        "com.google.android.documentsui"
     )
 
     /** Known alarm and clock packages, so the alarm still rings at 06:00. */
@@ -104,7 +107,7 @@ object AllowList {
 
     /** True when the package may stay open during the blocked hours. */
     fun isAllowedDuringWindow(context: Context, pkg: String): Boolean =
-        pkg in mandatory(context) || pkg in Prefs.activeOn(context)
+        pkg in mandatory(context) || pkg in Prefs.activeOn(context) || Allowance.opens(context, pkg)
 
     /** The rule of one package: on or off. */
     fun ruleOf(context: Context, pkg: String): Int =

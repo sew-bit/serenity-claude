@@ -60,7 +60,15 @@ object Prefs {
     fun setEnd(c: Context, v: Int) = sp(c).edit().putInt("end", Schedule.normalise(v)).apply()
 
     /** Uses the tamper-resistant clock, not the editable wall clock. */
+    /** Blocked all week except Sunday 17:00-17:15. Replaces the daily window. */
+    fun weeklyLock(c: Context): Boolean = sp(c).getBoolean("weeklyLock", false)
+
+    fun setWeeklyLock(c: Context, v: Boolean) {
+        if (!configLocked(c)) sp(c).edit().putBoolean("weeklyLock", v).apply()
+    }
+
     fun inBlockedWindow(c: Context): Boolean {
+        if (weeklyLock(c)) return !WeeklyRules.free(TrustedClock.localWeekMinute(c))
         if (!weeklyOn(c)) {
             return Schedule.inBlockedWindow(TrustedClock.localMinute(c), start(c), end(c))
         }
@@ -220,7 +228,8 @@ object Prefs {
     fun blockUntilLabel(c: Context): String = when (blockReason(c)) {
         BlockLogic.Block.FREE -> c.getString(R.string.until_free_off)
         BlockLogic.Block.ZONE -> c.getString(R.string.until_zone_left, Schedule.formatDuration(strictRemaining(c)))
-        else -> c.getString(R.string.until_time, Schedule.format(activeEndMinute(c)))
+        else -> if (weeklyLock(c)) "until Sunday 17:00"
+        else c.getString(R.string.until_time, Schedule.format(activeEndMinute(c)))
     }
 
     /**
@@ -265,9 +274,8 @@ object Prefs {
         if (releaseLifts(c)) return main
         val extras = activeExtraBlocks(c)
         if (extras.isEmpty()) return main
-        val lists = extras.map { it.on }.toMutableList()
-        if (freeBlocker(c) || strictActive(c) || inBlockedWindow(c)) lists.add(main)
-        return ExtraBlocks.allowed(lists)
+        // Off in Apps means off in every block. A More block can only close more.
+        return ExtraBlocks.allowed(extras.map { it.on } + listOf(main))
     }
 
     /** Moves the old Emergency apps to the on list and every More block, in one write. */

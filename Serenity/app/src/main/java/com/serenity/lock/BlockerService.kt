@@ -226,6 +226,7 @@ class BlockerService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        closePrompt()
         connected = false
         ui.removeCallbacks(watchdog)
         stopListeningForPackages()
@@ -255,9 +256,11 @@ class BlockerService : AccessibilityService() {
         recordUsage(pkg)
         if (!Prefs.armed(this)) return
 
-        // The notification shade is a way into the blocked apps - close it
-        // again when it was opened with a blocked notification in it.
-        if (pkg == "com.android.systemui" && Prefs.blockingNow(this) && shadeHasBlockedNotification()) {
+        // With the notification filter, blocked apps are not in the shade and it
+        // stays open. Without it, the shade is closed while it holds one.
+        if (pkg == "com.android.systemui" && NotificationFilter.instance == null &&
+            Prefs.blockingNow(this) && shadeHasBlockedNotification()
+        ) {
             dismissShade()
             return
         }
@@ -313,6 +316,9 @@ class BlockerService : AccessibilityService() {
         // Protected screens are closed whenever armed, block or no block.
         val scan = scanProtected()
         if (scan.closed) return
+        if (Allowance.takeExpired(this)) askExtend()
+        // The question covers the screen, so the app behind waits for the answer.
+        if (prompt != null) return
         if (!Prefs.blockingNow(this)) {
             pipStrikes = 0
             return
@@ -391,6 +397,63 @@ class BlockerService : AccessibilityService() {
         if (now - lastGuardCheck < 10_000L) return
         lastGuardCheck = now
         if (Prefs.armed(this) && !KeepAliveService.running) KeepAliveService.start(this)
+        NotificationFilter.rebind(this)
+        NotificationFilter.instance?.sweep()
+    }
+
+    // -------------------------------------------------------------- allowance
+
+    private var prompt: android.view.View? = null
+    private val promptTimeout = Runnable { closePrompt() }
+
+    /** No answer within 20 seconds counts as no: the rest stays for later. */
+    private fun askExtend() {
+        val left = Allowance.left(this)
+        if (left <= 0L || Prefs.blockReason(this) != BlockLogic.Block.SCHEDULE) return
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(android.graphics.Color.BLACK)
+            setPadding(60, 60, 60, 60)
+        }
+        box.addView(android.widget.TextView(this).apply {
+            text = "5 minutes are up.\n${(left + 59_999) / 60_000} min left today."
+            textSize = 22f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(android.graphics.Color.WHITE)
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "Extend 5 min"
+            setOnClickListener { Allowance.start(this@BlockerService); closePrompt() }
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "Stop and keep the rest"
+            setOnClickListener { closePrompt() }
+        })
+        try {
+            getSystemService(android.view.WindowManager::class.java).addView(
+                box,
+                android.view.WindowManager.LayoutParams(
+                    -1, -1,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    0, android.graphics.PixelFormat.OPAQUE
+                )
+            )
+            prompt = box
+            ui.postDelayed(promptTimeout, 20_000)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun closePrompt() {
+        ui.removeCallbacks(promptTimeout)
+        prompt?.let {
+            try {
+                getSystemService(android.view.WindowManager::class.java).removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        prompt = null
     }
 
     // --------------------------------------------------------------- blocking

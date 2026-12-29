@@ -4,3 +4,4 @@
 -keep class com.serenity.lock.BlockerService { *; }
 -keep class com.serenity.lock.AdminReceiver { *; }
 -keep class com.serenity.lock.BootReceiver { *; }
+-keep class com.serenity.lock.NotificationFilter { *; }

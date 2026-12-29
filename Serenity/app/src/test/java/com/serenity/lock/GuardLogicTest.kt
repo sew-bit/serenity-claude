@@ -191,4 +191,22 @@ class GuardLogicTest {
         assertEquals(Repair.GRACE_MS, Repair.lockGraceMs(repairPossible = true, wasRunning = true))
         assertTrue(Repair.GRACE_MS <= 5_000L)
     }
+
+    @Test
+    fun snoozeRunsToTheEndOfTheBlock() {
+        assertEquals(60 * 60_000L, Schedule.msUntil(16 * 60, 17 * 60))
+        assertEquals(8 * 60 * 60_000L, Schedule.msUntil(22 * 60, 6 * 60))
+        assertEquals(24 * 60 * 60_000L, Schedule.msUntil(600, 600))
+    }
+
+    @Test
+    fun weeklyWindowAndAllowance() {
+        assertEquals(true, WeeklyRules.free(6 * 1440 + 17 * 60))
+        assertEquals(false, WeeklyRules.free(6 * 1440 + 17 * 60 + 15))
+        assertEquals(1, WeeklyRules.minutesToFree(6 * 1440 + 17 * 60 - 1))
+        assertEquals(0L, WeeklyRules.left(10, 10, WeeklyRules.DAY_MS))
+        assertEquals(0L, WeeklyRules.left(9, 10, WeeklyRules.DAY_MS))
+        assertEquals(WeeklyRules.DAY_MS, WeeklyRules.left(11, 10, WeeklyRules.DAY_MS))
+        assertEquals(false, WeeklyRules.opens("com.android.settings"))
+    }
 }

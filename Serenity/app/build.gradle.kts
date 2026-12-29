@@ -11,8 +11,8 @@ android {
         applicationId = "com.serenity.lock"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "2.5.1"
+        versionCode = 16
+        versionName = "2.5.3"
     }
 
     // The key is part of the project, so there is nothing to set up and every

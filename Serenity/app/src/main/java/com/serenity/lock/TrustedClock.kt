@@ -82,6 +82,9 @@ object TrustedClock {
     /** Trusted time in epoch milliseconds. */
     fun now(c: Context): Long = resolve(c).trusted
 
+    /** Days since 1970 in trusted local time. */
+    fun localDay(c: Context): Long = resolve(c).let { Math.floorDiv(it.trusted + it.offsetMs, 86_400_000L) }
+
     /** Trusted local time as weekday (0 = Monday) * 1440 + minutes since midnight. */
     fun localWeekMinute(c: Context): Int {
         val r = resolve(c)

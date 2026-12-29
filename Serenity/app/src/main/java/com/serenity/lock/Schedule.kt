@@ -11,6 +11,11 @@ import java.util.Calendar
  * All times are "minutes since local midnight".
  */
 object Schedule {
+    /** Milliseconds from minute [now] of the day to the next minute [end]. */
+    fun msUntil(now: Int, end: Int): Long {
+        val m = Math.floorMod(end - now, 24 * 60)
+        return (if (m == 0) 24 * 60 else m) * 60_000L
+    }
 
     const val MINUTES_PER_DAY = 24 * 60
 
